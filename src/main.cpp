@@ -1,0 +1,144 @@
+#include <Adafruit_MCP4728.h>
+#include <Wire.h>
+
+// ---------- Піни ----------
+const uint8_t PIN_THROTTLE = 7; // D7: вхід PWM (Throttle з Cube)
+
+// ---------- Параметри PWM ----------
+const int PWM_MIN = 1000;    // мкс
+const int PWM_CENTER = 1500; // мкс
+const int PWM_MAX = 2000;    // мкс
+const int PWM_TOLER = 100;   // мкс (мертва зона ±100)
+
+// ---------- Реальне живлення MCP4728 ----------
+const float VDD_DAC = 5.00f; // дс 5В
+const int DAC_MAX = 4095;
+
+Adafruit_MCP4728 mcp;
+
+// ---------- Захват імпульсу ----------
+volatile uint32_t tRise = 0, tFall = 0;
+volatile bool newPulse = false;
+volatile int pulseUs = PWM_CENTER;
+
+float filtUs = PWM_CENTER;
+const float ALPHA = 0.3f;
+
+// ---------- Шкали ----------
+const float POT_A_V_MIN = 0.50f;
+const float POT_A_V_MAX = 3.00f;
+
+const float POT_B_V_MIN = 0.25f;
+const float POT_B_V_MAX = 1.54f;
+
+const float POT_C_V_MIN = 0.50f;
+const float POT_C_V_MAX = 3.00f;
+
+const float POT_D_V_MIN = 0.25f;
+const float POT_D_V_MAX = 1.54f;
+
+// ---------- Limit helper ----------
+static inline float clampf(float x, float a, float b)
+{
+  return x < a ? a : (x > b ? b : x);
+}
+
+uint16_t voltsToCode(float v)
+{
+  v = clampf(v, 0.0f, VDD_DAC);
+  return (uint16_t)((v / VDD_DAC) * DAC_MAX + 0.5f);
+}
+
+// ---------- % throttle ----------
+float throttlePercentFromPulse(int us)
+{
+  if (us < PWM_MIN)
+    us = PWM_MIN;
+  if (us > PWM_MAX)
+    us = PWM_MAX;
+
+  int dev = abs(us - PWM_CENTER);
+  if (dev <= PWM_TOLER)
+    return 0.0f;
+
+  float span = (PWM_MAX - PWM_CENTER) - PWM_TOLER;
+  float pct = (dev - PWM_TOLER) / span * 100.0f;
+
+  if (pct < 0)
+    pct = 0;
+  if (pct > 100)
+    pct = 100;
+
+  return pct;
+}
+
+// ---------- ISR ----------
+void ISR_throttle()
+{
+  if (digitalRead(PIN_THROTTLE))
+    tRise = micros();
+  else
+  {
+    tFall = micros();
+    int d = (int)(tFall - tRise);
+    if (d >= 800 && d <= 2200)
+    {
+      pulseUs = d;
+      newPulse = true;
+    }
+  }
+}
+
+void setMcpChannelsVoltage(float vA = POT_A_V_MIN, float vB = POT_B_V_MIN, float vC = POT_C_V_MIN, float vD = POT_D_V_MIN)
+{
+  mcp.setChannelValue(MCP4728_CHANNEL_A, voltsToCode(vA));
+  mcp.setChannelValue(MCP4728_CHANNEL_B, voltsToCode(vB));
+  mcp.setChannelValue(MCP4728_CHANNEL_C, voltsToCode(vC));
+  mcp.setChannelValue(MCP4728_CHANNEL_D, voltsToCode(vD));
+}
+
+float convertPctToVoltage(float pct, float vMin, float vMax)
+{
+  return vMin + (vMax - vMin) * (pct / 100.0f);
+}
+
+void setup()
+{
+  Serial.begin(115200);
+  delay(100);
+
+  pinMode(PIN_THROTTLE, INPUT);
+
+  attachInterrupt(digitalPinToInterrupt(PIN_THROTTLE), ISR_throttle, CHANGE);
+
+  if (!mcp.begin())
+  {
+    Serial.println("MCP4728 not found\n");
+  }
+
+  Serial.println("MCP4728 set up\n");
+
+  setMcpChannelsVoltage();
+}
+
+void loop()
+{
+  if (newPulse)
+  {
+    newPulse = false;
+    filtUs = ALPHA * pulseUs + (1.0f - ALPHA) * filtUs;
+  }
+
+  float pct = throttlePercentFromPulse((int)filtUs);
+
+  float v1 = POT_A_V_MIN + (POT_A_V_MAX - POT_A_V_MIN) * (pct / 100.0f);
+  float v2 = POT_B_V_MIN + (POT_B_V_MAX - POT_B_V_MIN) * (pct / 100.0f);
+
+  // ОБМЕЖЕННЯ до 0..3.0 В
+  v1 = clampf(v1, 0.0f, 3.0f);
+  v2 = clampf(v2, 0.0f, 3.0f);
+
+  setMcpChannelsVoltage(v1, v2);
+
+  delay(50);
+}
