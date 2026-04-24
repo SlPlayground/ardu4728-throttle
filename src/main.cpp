@@ -37,8 +37,12 @@ const float POT_C_V_MAX = 3.00f;
 const float POT_D_V_MIN = 0.25f;
 const float POT_D_V_MAX = 1.54f;
 
-// ---------- Limit helper ----------
-static inline float clampf(float x, float a, float b)
+const float NEUTRAL_THRESHOLD_PCT = 5;
+const float NEUTRAL_IBR_PCT = 27;
+bool isNeutral = true;
+
+// ---------- Helpers ----------
+static inline float clampf(float x, float a = 0.0f, float b = 3.0f)
 {
   return x < a ? a : (x > b ? b : x);
 }
@@ -47,6 +51,24 @@ uint16_t voltsToCode(float v)
 {
   v = clampf(v, 0.0f, VDD_DAC);
   return (uint16_t)((v / VDD_DAC) * DAC_MAX + 0.5f);
+}
+
+void setMcpChannelVoltage(channel id, float v)
+{
+  mcp.setChannelValue(id, voltsToCode(v));
+}
+
+void setAllMcpChannelsVoltage(float vA = POT_A_V_MIN, float vB = POT_B_V_MIN, float vC = POT_C_V_MIN, float vD = POT_D_V_MIN)
+{
+  mcp.setChannelValue(MCP4728_CHANNEL_A, voltsToCode(vA));
+  mcp.setChannelValue(MCP4728_CHANNEL_B, voltsToCode(vB));
+  mcp.setChannelValue(MCP4728_CHANNEL_C, voltsToCode(vC));
+  mcp.setChannelValue(MCP4728_CHANNEL_D, voltsToCode(vD));
+}
+
+float convertPctToVoltage(float pct, float vMin, float vMax)
+{
+  return vMin + (vMax - vMin) * (pct / 100.0f);
 }
 
 // ---------- % throttle ----------
@@ -89,17 +111,29 @@ void ISR_throttle()
   }
 }
 
-void setMcpChannelsVoltage(float vA = POT_A_V_MIN, float vB = POT_B_V_MIN, float vC = POT_C_V_MIN, float vD = POT_D_V_MIN)
+void handleThrottle(float throttlePct)
 {
-  mcp.setChannelValue(MCP4728_CHANNEL_A, voltsToCode(vA));
-  mcp.setChannelValue(MCP4728_CHANNEL_B, voltsToCode(vB));
-  mcp.setChannelValue(MCP4728_CHANNEL_C, voltsToCode(vC));
-  mcp.setChannelValue(MCP4728_CHANNEL_D, voltsToCode(vD));
+  // TODO: refactor
+  float v1 = convertPctToVoltage(throttlePct, POT_A_V_MIN, POT_A_V_MAX);
+  float v2 = convertPctToVoltage(throttlePct, POT_B_V_MIN, POT_B_V_MAX);
+
+  // ОБМЕЖЕННЯ до 0..3.0 В
+  v1 = clampf(v1);
+  v2 = clampf(v2);
+
+  setAllMcpChannelsVoltage(v1, v2);
 }
 
-float convertPctToVoltage(float pct, float vMin, float vMax)
+void tapIBR()
 {
-  return vMin + (vMax - vMin) * (pct / 100.0f);
+  float v3 = convertPctToVoltage(NEUTRAL_IBR_PCT, POT_C_V_MIN, POT_C_V_MAX);
+  float v4 = convertPctToVoltage(NEUTRAL_IBR_PCT, POT_D_V_MIN, POT_D_V_MAX);
+
+  v3 = clampf(v3);
+  v4 = clampf(v4);
+
+  setMcpChannelVoltage(MCP4728_CHANNEL_C, v3);
+  setMcpChannelVoltage(MCP4728_CHANNEL_D, v4);
 }
 
 void setup()
@@ -118,7 +152,7 @@ void setup()
 
   Serial.println("MCP4728 set up\n");
 
-  setMcpChannelsVoltage();
+  setAllMcpChannelsVoltage();
 }
 
 void loop()
@@ -131,14 +165,30 @@ void loop()
 
   float pct = throttlePercentFromPulse((int)filtUs);
 
-  float v1 = POT_A_V_MIN + (POT_A_V_MAX - POT_A_V_MIN) * (pct / 100.0f);
-  float v2 = POT_B_V_MIN + (POT_B_V_MAX - POT_B_V_MIN) * (pct / 100.0f);
+  if (pct < NEUTRAL_THRESHOLD_PCT)
+  {
+    if (!isNeutral)
+    {
+      tapIBR();
+      delay(1000);
+    }
 
-  // ОБМЕЖЕННЯ до 0..3.0 В
-  v1 = clampf(v1, 0.0f, 3.0f);
-  v2 = clampf(v2, 0.0f, 3.0f);
+    isNeutral = true;
+  }
+  else
+  {
+    isNeutral = false;
+  }
 
-  setMcpChannelsVoltage(v1, v2);
+  handleThrottle(pct);
+
+  Serial.print("isNeutral: ");
+  Serial.print(isNeutral);
+
+  Serial.print(" | pct: ");
+  Serial.print(pct);
+
+  Serial.print("\n");
 
   delay(50);
 }
