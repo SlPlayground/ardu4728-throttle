@@ -4,25 +4,26 @@
 // ----------------------------------------------------------
 #define PIN_THROTTLE 7
 
-#define DAC_LOW_MIN 215   // 0.25V
-#define DAC_LOW_MAX 1250  // 1.54V
-#define DAC_HIGH_MIN 420  // 0.5V
-#define DAC_HIGH_MAX 2450 // 3V
+// Need to hold HIGH level lower than maximum because of throttle dying unexpectedly during the session
+#define DAC_LOW_MIN 215   // 0.25V put dowm to 0.2V
+#define DAC_LOW_MAX 1000  // 1.54V
+#define DAC_HIGH_MIN 420  // 0.5V put dowm to 0.4V
+#define DAC_HIGH_MAX 2000 // 3V
 
 #define PWM_MIN 1500
 #define PWM_MAX 2000
 
 #define NEUTRAL_THRESHOLD_PWM 1550
-#define NEUTRAL_ACTIVATION_PWM 1650
+#define NEUTRAL_ACTIVATION_PWM 1780
 
-#define NEUTRAL_TAP_TIME 1500
+#define NEUTRAL_TAP_TIME 1000
 // ----------------------------------------------------------
 
-// ---------- Захват імпульсу ----------
 volatile int pulseUs = PWM_MIN;
 volatile bool newPulse = false;
 volatile unsigned long neutralTapStartTime = micros();
 volatile unsigned long pulseBeginTime = micros(), pulseEndTime = micros();
+volatile int iBRPulse = PWM_MIN;
 
 volatile bool isNeutral = true;
 
@@ -30,127 +31,146 @@ Adafruit_MCP4728 mcp;
 
 void printLogs(int pwm, int high, int low)
 {
-  Serial.print("pulseUs: ");
-  Serial.print(pulseUs);
-  // Serial.print("| pwm: ");
-  // Serial.print(pwm);
-  // Serial.print("| high: ");
-  // Serial.print(high);
-  // Serial.print("| low: ");
-  // Serial.print(low);
-  // Serial.print("| isNeutral: ");
-  // Serial.print(isNeutral);
-  Serial.print("\r\n");
+    Serial.print("pulseUs: ");
+    Serial.print(pulseUs);
+    // Serial.print("| pwm: ");
+    // Serial.print(pwm);
+    // Serial.print("| high: ");
+    // Serial.print(high);
+    // Serial.print("| low: ");
+    // Serial.print(low);
+    // Serial.print("| isNeutral: ");
+    // Serial.print(isNeutral);
+    Serial.print("\r\n");
 }
 
 static inline int clampf(unsigned long x, unsigned long a, unsigned long b)
 {
-  return x < a ? a : (x > b ? b : x);
+    return x < a ? a : (x > b ? b : x);
 }
 
 void setMcpChannelVoltage(channel id, unsigned long v)
 {
-  mcp.setChannelValue(id, v);
+    mcp.setChannelValue(id, v);
 }
 
-int convertPwmToValue(unsigned long pwm, unsigned long min, unsigned long max)
+int convertPwmToValue(int pwm, unsigned long min, unsigned long max)
 {
-  return min + (((pwm - PWM_MIN) * (max - min)) / (PWM_MAX - PWM_MIN));
+    return min + (((pwm - PWM_MIN) * (max - min)) / (PWM_MAX - PWM_MIN));
 }
 
-void setMCPChannel(unsigned long pwm, channel chHigh, channel chLow)
+void setMCPChannel(int pwm, channel chHigh, channel chLow)
 {
-  int high = convertPwmToValue(pwm, DAC_HIGH_MIN, DAC_HIGH_MAX);
-  int low = convertPwmToValue(pwm, DAC_LOW_MIN, DAC_LOW_MAX);
+    int high = convertPwmToValue(pwm, DAC_HIGH_MIN, DAC_HIGH_MAX);
+    int low = convertPwmToValue(pwm, DAC_LOW_MIN, DAC_LOW_MAX);
 
-  high = clampf(high, DAC_HIGH_MIN, DAC_HIGH_MAX);
-  low = clampf(low, DAC_LOW_MIN, DAC_LOW_MAX);
+    high = clampf(high, DAC_HIGH_MIN, DAC_HIGH_MAX);
+    low = clampf(low, DAC_LOW_MIN, DAC_LOW_MAX);
 
-  printLogs(pwm, high, low);
+    printLogs(pwm, high, low);
 
-  mcp.setChannelValue(chHigh, high);
-  mcp.setChannelValue(chLow, low);
+    mcp.setChannelValue(chHigh, high);
+    mcp.setChannelValue(chLow, low);
 }
 
-void setThrottle(unsigned long pwm = PWM_MIN)
+void setThrottle(int pwm = PWM_MIN)
 {
-  Serial.print("Throttle | ");
-  setMCPChannel(pwm, MCP4728_CHANNEL_A, MCP4728_CHANNEL_B);
+    Serial.print("Throttle | ");
+    setMCPChannel(pwm, MCP4728_CHANNEL_A, MCP4728_CHANNEL_B);
 }
 
-void setIBR(unsigned long pwm = PWM_MIN)
+void setIBR(int pwm = PWM_MIN)
 {
-  Serial.print("iBR      | ");
+    Serial.print("iBR      | ");
 
-  setMCPChannel(pwm, MCP4728_CHANNEL_C, MCP4728_CHANNEL_D);
+    const int stepsQuantity = 10;
+    const int timeout = 1000 / stepsQuantity;
+
+    int pwmD = iBRPulse - pwm;
+
+    while (iBRPulse != pwm)
+    {
+        if (pwmD > 0)
+        {
+            iBRPulse = iBRPulse > pwm ? pwm : (pwmD / stepsQuantity) + iBRPulse;
+        }
+        else if (pwmD < 0)
+        {
+            iBRPulse = iBRPulse < pwm ? pwm : iBRPulse - (pwmD / stepsQuantity);
+        }
+
+        setMCPChannel(iBRPulse, MCP4728_CHANNEL_C, MCP4728_CHANNEL_D);
+
+        delay(timeout);
+    }
 }
 
 void releaseIBR()
 {
-  setIBR();
+    setIBR();
 }
 
 void tapIBR()
 {
-  if (!isNeutral)
-  {
-    setIBR(NEUTRAL_ACTIVATION_PWM);
-    neutralTapStartTime = millis();
-    isNeutral = true;
-  }
+    if (!isNeutral)
+    {
+        setIBR(NEUTRAL_ACTIVATION_PWM);
+        neutralTapStartTime = millis();
+        isNeutral = true;
+    }
 
-  if (millis() - neutralTapStartTime > NEUTRAL_TAP_TIME)
-  {
-    releaseIBR();
-  }
+    if (millis() - neutralTapStartTime > NEUTRAL_TAP_TIME)
+    {
+        releaseIBR();
+    }
 }
 
 void ISR_throttle()
 {
-  if (digitalRead(PIN_THROTTLE) == HIGH)
-    pulseBeginTime = micros();
-  else
-  {
-    pulseUs = micros() - pulseBeginTime;
-    newPulse = true;
-  }
+    if (digitalRead(PIN_THROTTLE) == HIGH)
+        pulseBeginTime = micros();
+    else
+    {
+        pulseUs = micros() - pulseBeginTime;
+        newPulse = true;
+    }
 }
 
 void setup()
 {
-  Serial.begin(115200);
-  delay(10);
+    Serial.begin(115200);
+    delay(10);
 
-  pinMode(PIN_THROTTLE, INPUT_PULLUP);
+    pinMode(PIN_THROTTLE, INPUT_PULLUP);
 
-  attachInterrupt(digitalPinToInterrupt(PIN_THROTTLE), ISR_throttle, CHANGE);
+    attachInterrupt(digitalPinToInterrupt(PIN_THROTTLE), ISR_throttle, CHANGE);
 
-  if (!mcp.begin())
-  {
-    Serial.println("MCP4728 not found\n");
-  }
+    if (!mcp.begin())
+    {
+        Serial.println("MCP4728 not found\n");
+    }
 
-  Serial.println("MCP4728 set up\n");
+    Serial.println("MCP4728 set up\n");
 
-  releaseIBR();
-  setThrottle();
+    releaseIBR();
+    setThrottle();
 }
 
 void loop()
 {
-  if (newPulse)
-  {
-    if (pulseUs < NEUTRAL_THRESHOLD_PWM)
+    if (newPulse)
     {
-      pulseUs = PWM_MIN;
-      tapIBR();
-    }
-    else
-    {
-      releaseIBR();
-      isNeutral = false;
-    }
+        if (pulseUs < NEUTRAL_THRESHOLD_PWM)
+        {
+            pulseUs = PWM_MIN;
+            tapIBR();
+        }
+        else
+        {
+            releaseIBR();
+            isNeutral = false;
+        }
 
-    setThrottle(pulseUs);
-  }
+        setThrottle(pulseUs);
+    }
 }
