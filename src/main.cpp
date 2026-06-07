@@ -13,8 +13,8 @@
 #define PWM_MIN 1500
 #define PWM_MAX 2000
 
-#define NEUTRAL_THRESHOLD_PWM 1550
-#define NEUTRAL_ACTIVATION_PWM 1780
+#define NEUTRAL_THRESHOLD_PWM 1505
+#define NEUTRAL_ACTIVATION_PWM 1815
 
 #define NEUTRAL_TAP_TIME 1000
 // ----------------------------------------------------------
@@ -23,7 +23,7 @@ volatile int pulseUs = PWM_MIN;
 volatile bool newPulse = false;
 volatile unsigned long neutralTapStartTime = micros();
 volatile unsigned long pulseBeginTime = micros(), pulseEndTime = micros();
-volatile int iBRPulse = PWM_MIN;
+volatile int currentiBRPulse = PWM_MIN;
 
 volatile bool isNeutral = true;
 
@@ -79,35 +79,43 @@ void setThrottle(int pwm = PWM_MIN)
     setMCPChannel(pwm, MCP4728_CHANNEL_A, MCP4728_CHANNEL_B);
 }
 
-void setIBR(int pwm = PWM_MIN)
+void setIBR(int pwm = PWM_MIN + 10)
 {
     Serial.print("iBR      | ");
 
-    const int stepsQuantity = 10;
+    volatile int stepsQuantity = 10;
     const int timeout = 1000 / stepsQuantity;
 
-    int pwmD = iBRPulse - pwm;
+    int pwmD = pwm - currentiBRPulse;
+    const int pulseStep = pwmD / stepsQuantity;
 
-    while (iBRPulse != pwm)
+    while (stepsQuantity > 0)
     {
         if (pwmD > 0)
         {
-            iBRPulse = iBRPulse > pwm ? pwm : (pwmD / stepsQuantity) + iBRPulse;
+            currentiBRPulse += pulseStep;
+
+            if (currentiBRPulse > pwm)
+            {
+                currentiBRPulse = pwm;
+            }
         }
         else if (pwmD < 0)
         {
-            iBRPulse = iBRPulse < pwm ? pwm : iBRPulse - (pwmD / stepsQuantity);
+            currentiBRPulse -= pulseStep;
+
+            if (currentiBRPulse < pwm)
+            {
+                currentiBRPulse = pwm;
+            }
         }
 
-        setMCPChannel(iBRPulse, MCP4728_CHANNEL_C, MCP4728_CHANNEL_D);
+        setMCPChannel(currentiBRPulse, MCP4728_CHANNEL_C, MCP4728_CHANNEL_D);
 
         delay(timeout);
-    }
-}
 
-void releaseIBR()
-{
-    setIBR();
+        stepsQuantity--;
+    }
 }
 
 void tapIBR()
@@ -121,7 +129,7 @@ void tapIBR()
 
     if (millis() - neutralTapStartTime > NEUTRAL_TAP_TIME)
     {
-        releaseIBR();
+        setIBR();
     }
 }
 
@@ -139,11 +147,12 @@ void ISR_throttle()
 void setup()
 {
     Serial.begin(115200);
-    delay(10);
 
     pinMode(PIN_THROTTLE, INPUT_PULLUP);
 
     attachInterrupt(digitalPinToInterrupt(PIN_THROTTLE), ISR_throttle, CHANGE);
+
+    delay(2000);
 
     if (!mcp.begin())
     {
@@ -152,7 +161,7 @@ void setup()
 
     Serial.println("MCP4728 set up\n");
 
-    releaseIBR();
+    setIBR();
     setThrottle();
 }
 
@@ -167,7 +176,7 @@ void loop()
         }
         else
         {
-            releaseIBR();
+            setIBR();
             isNeutral = false;
         }
 
