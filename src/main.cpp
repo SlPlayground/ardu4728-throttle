@@ -13,8 +13,8 @@
 #define PWM_MIN 1500
 #define PWM_MAX 2000
 
-#define NEUTRAL_THRESHOLD_PWM 1505
-#define NEUTRAL_ACTIVATION_PWM 1815
+#define NEUTRAL_THRESHOLD_PWM 1520
+#define NEUTRAL_ACTIVATION_PWM 1750
 
 #define NEUTRAL_TAP_TIME 1000
 // ----------------------------------------------------------
@@ -79,15 +79,15 @@ void setThrottle(int pwm = PWM_MIN)
     setMCPChannel(pwm, MCP4728_CHANNEL_A, MCP4728_CHANNEL_B);
 }
 
-void setIBR(int pwm = PWM_MIN + 10)
+void setIBR(int pwm = PWM_MIN)
 {
     Serial.print("iBR      | ");
 
     volatile int stepsQuantity = 10;
-    const int timeout = 1000 / stepsQuantity;
+    const int timeout = 500 / stepsQuantity;
 
     int pwmD = pwm - currentiBRPulse;
-    const int pulseStep = pwmD / stepsQuantity;
+    const int pulseStep = abs(pwmD) / stepsQuantity;
 
     while (stepsQuantity > 0)
     {
