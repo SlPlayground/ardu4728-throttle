@@ -5,9 +5,9 @@
 #define PIN_THROTTLE 7
 
 // Need to hold HIGH level lower than maximum because of throttle dying unexpectedly during the session
-#define DAC_LOW_MIN 215   // 0.25V put dowm to 0.2V
+#define DAC_LOW_MIN 181   // 0.25V put dowm to 0.2V
 #define DAC_LOW_MAX 1000  // 1.54V
-#define DAC_HIGH_MIN 420  // 0.5V put dowm to 0.4V
+#define DAC_HIGH_MIN 353  // 0.5V put dowm to 0.4V
 #define DAC_HIGH_MAX 2000 // 3V
 
 #define PWM_MIN 1500
